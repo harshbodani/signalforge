@@ -95,3 +95,14 @@ def performance_summary(
         "deflated_sharpe": deflated_sharpe(net, n_trials=n_trials),
         "n_trials_assumed": int(n_trials),
     }
+
+
+def effective_trials(n_manual: int = 1, n_tuning: int = 1, n_models: int = 1) -> int:
+    """Number of strategy variants to charge against the Deflated Sharpe.
+
+    Multiplies the variants you tried by hand, the hyper-parameter configurations the tuner
+    evaluated, and the number of model families compared. This is deliberately conservative:
+    nested tuning keeps the out-of-sample estimate clean, but a reader of the result still
+    cannot tell which choices were informed by looking at it.
+    """
+    return int(max(n_manual, 1) * max(n_tuning, 1) * max(n_models, 1))

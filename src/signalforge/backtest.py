@@ -9,6 +9,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from signalforge.conformal import confidence_to_scale
+
 
 def scores_to_weights(
     scores: pd.Series,
@@ -67,3 +69,21 @@ def run_backtest(
     out["equity"] = (1 + out["net"]).cumprod()
     out["drawdown"] = out["equity"] / out["equity"].cummax() - 1
     return out
+
+
+def apply_confidence(
+    weights: pd.DataFrame, confidence: pd.DataFrame, floor: float = 0.5
+) -> pd.DataFrame:
+    """Scale each position by its conformal confidence (long: conf_up, short: conf_down).
+
+    Names whose confidence is at or below ``floor`` are dropped, so gross exposure shrinks
+    when the model is unsure; the remainder stays in cash. Rows without calibration (a fold
+    where it was impossible) keep their full size.
+    """
+    up = confidence["conf_up"].unstack("ticker").reindex_like(weights)
+    down = confidence["conf_down"].unstack("ticker").reindex_like(weights)
+    s_up = confidence_to_scale(up.fillna(1.0).to_numpy(), floor)
+    s_down = confidence_to_scale(down.fillna(1.0).to_numpy(), floor)
+    w = weights.to_numpy()
+    scale = np.where(w > 0, s_up, np.where(w < 0, s_down, 0.0))
+    return pd.DataFrame(w * scale, index=weights.index, columns=weights.columns)

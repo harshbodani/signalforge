@@ -6,13 +6,13 @@ from dataclasses import asdict, dataclass, field
 
 import pandas as pd
 
-from signalforge.backtest import run_backtest, scores_to_weights
+from signalforge.backtest import apply_confidence, run_backtest, scores_to_weights
 from signalforge.cv import PurgedWalkForward
 from signalforge.data import clean_prices
 from signalforge.features import build_features
 from signalforge.labels import forward_returns, triple_barrier_labels
 from signalforge.metrics import information_coefficient, performance_summary
-from signalforge.model import make_model, oof_predictions
+from signalforge.model import default_fitter, oof_predictions
 
 
 @dataclass
@@ -28,6 +28,12 @@ class PipelineConfig:
     top_frac: float = 0.3
     weight_mode: str = "quantile"
     long_only: bool = False
+    # model
+    model: str = "gbm"  # "gbm" or "logit"
+    conformal: bool = False  # size positions by conformal confidence
+    conformal_alpha: float = 0.2
+    conformal_cal_frac: float = 0.2
+    conformal_floor: float = 0.5
     # costs
     cost_bps: float = 5.0
     # honesty about search: how many variants did you try before this one?
@@ -50,6 +56,7 @@ class PipelineResult:
     fold_table: pd.DataFrame
     importance: pd.DataFrame
     ic: pd.Series
+    confidence: pd.DataFrame | None = None
 
 
 def run_pipeline(prices: pd.DataFrame, cfg: PipelineConfig | None = None) -> PipelineResult:
@@ -67,13 +74,25 @@ def run_pipeline(prices: pd.DataFrame, cfg: PipelineConfig | None = None) -> Pip
     t1 = data["t1"]
 
     cv = PurgedWalkForward(cfg.n_splits, cfg.min_train_days, cfg.embargo_days)
-    oof = oof_predictions(X, y, t1, cv, model_factory=lambda: make_model(cfg.seed), seed=cfg.seed)
+    oof = oof_predictions(
+        X,
+        y,
+        t1,
+        cv,
+        fitter=default_fitter(cfg.model, cfg.seed),
+        seed=cfg.seed,
+        conformal=cfg.conformal,
+        cal_frac=cfg.conformal_cal_frac,
+        alpha=cfg.conformal_alpha,
+    )
     if oof.scores.empty:
         raise ValueError("Model produced no out-of-fold scores; supply more history")
 
     weights = scores_to_weights(
         oof.scores, top_frac=cfg.top_frac, mode=cfg.weight_mode, long_only=cfg.long_only
     )
+    if cfg.conformal and oof.confidence is not None:
+        weights = apply_confidence(weights, oof.confidence, cfg.conformal_floor)
     bt = run_backtest(prices, weights, cost_bps=cfg.cost_bps)
     summary = performance_summary(bt, n_trials=cfg.n_trials)
 
@@ -81,6 +100,9 @@ def run_pipeline(prices: pd.DataFrame, cfg: PipelineConfig | None = None) -> Pip
     summary["mean_ic"] = float(ic.mean())
     summary["ic_ir"] = float(ic.mean() / ic.std()) if ic.std() and ic.std() > 0 else float("nan")
     summary["mean_auc"] = float(oof.fold_table["auc"].mean())
+    summary["avg_gross_exposure"] = float(weights.abs().sum(axis=1).mean())
+    if "coverage" in oof.fold_table:
+        summary["conformal_coverage"] = float(oof.fold_table["coverage"].mean())
 
     return PipelineResult(
         config=cfg,
@@ -92,4 +114,5 @@ def run_pipeline(prices: pd.DataFrame, cfg: PipelineConfig | None = None) -> Pip
         fold_table=oof.fold_table,
         importance=oof.importance,
         ic=ic,
+        confidence=oof.confidence,
     )
