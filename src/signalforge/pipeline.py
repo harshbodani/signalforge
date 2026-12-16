@@ -13,7 +13,7 @@ from signalforge.data import clean_prices
 from signalforge.features import build_features
 from signalforge.labels import forward_returns, triple_barrier_labels
 from signalforge.markets import MarketSpec, get_market
-from signalforge.metrics import information_coefficient, performance_summary
+from signalforge.metrics import effective_trials, information_coefficient, performance_summary
 from signalforge.model import default_fitter, oof_predictions
 from signalforge.risk import RiskConfig, apply_overlays
 
@@ -39,6 +39,8 @@ class PipelineConfig:
     long_only: bool = False
     # model
     model: str = "gbm"  # "gbm" or "logit"
+    tune: bool = False  # nested walk-forward Optuna tuning (pip install signalforge[tune])
+    tune_trials: int = 12  # configurations tried per outer fold; charged to the Deflated Sharpe
     conformal: bool = False  # size positions by conformal confidence
     conformal_alpha: float = 0.2
     conformal_cal_frac: float = 0.2
@@ -103,12 +105,18 @@ def run_pipeline(
     t1 = data["t1"]
 
     cv = PurgedWalkForward(cfg.n_splits, cfg.min_train_days, cfg.embargo_days)
+    if cfg.tune:
+        from signalforge.tuning import TunedFitter
+
+        fitter = TunedFitter(cfg.model, cfg.tune_trials, cfg.seed)
+    else:
+        fitter = default_fitter(cfg.model, cfg.seed)
     oof = oof_predictions(
         X,
         y,
         t1,
         cv,
-        fitter=default_fitter(cfg.model, cfg.seed),
+        fitter=fitter,
         seed=cfg.seed,
         conformal=cfg.conformal,
         cal_frac=cfg.conformal_cal_frac,
@@ -128,7 +136,10 @@ def run_pipeline(
     if risk is not None and risk.active:
         weights, risk_diag = apply_overlays(weights, prices, risk, periods)
     bt = run_backtest(prices, weights, cost_bps=cfg.cost_bps, cost_model=cost_model, volume=volume)
-    summary = performance_summary(bt, n_trials=cfg.n_trials, periods=periods)
+    trials_charged = effective_trials(cfg.n_trials, cfg.tune_trials if cfg.tune else 1)
+    summary = performance_summary(bt, n_trials=trials_charged, periods=periods)
+    summary["n_trials_manual"] = cfg.n_trials
+    summary["n_trials_tuning"] = cfg.tune_trials if cfg.tune else 1
     summary["market"] = spec.name if spec else "generic"
     summary["periods_per_year"] = periods
     summary["long_only"] = long_only

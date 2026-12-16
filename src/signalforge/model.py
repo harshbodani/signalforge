@@ -124,6 +124,9 @@ def oof_predictions(
         params = getattr(model, "best_params_", None)
         if params:
             row["params"] = str(params)
+        inner = getattr(model, "best_score_", None)
+        if inner is not None and not np.isnan(inner):
+            row["inner_auc"] = float(inner)
 
         if conformal and cal_idx is not None:
             try:
