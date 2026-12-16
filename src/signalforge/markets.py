@@ -33,6 +33,7 @@ class MarketSpec:
     freq: str = "B"  # pandas offset alias for the bar calendar: "B" weekdays, "D" every day
     can_short: bool = True
     currency: str = "USD"
+    close_time: str = "16:00"  # local time the daily bar closes ("24:00" = end of calendar day)
     yahoo_suffix: str = ""  # appended to bare tickers when downloading from Yahoo
     known_suffixes: tuple[str, ...] = ()  # suffixes that mean "already qualified"
     costs: dict = field(default_factory=dict)  # CostModel keyword overrides
@@ -78,6 +79,7 @@ for _spec in (
     ),
     MarketSpec(
         name="india_equity",
+        close_time="15:30",
         description="Indian cash-market equity, delivery (NSE/BSE); long-only because "
         "delivery shorting is not available; securities transaction tax on the sell side, "
         "stamp duty on the buy side",
@@ -95,6 +97,7 @@ for _spec in (
     ),
     MarketSpec(
         name="uk_equity",
+        close_time="16:30",
         description="London-listed stocks (LSE); stamp duty reserve tax on purchases",
         periods_per_year=252,
         currency="GBP",
@@ -109,6 +112,7 @@ for _spec in (
     ),
     MarketSpec(
         name="hk_equity",
+        close_time="16:00",
         description="Hong Kong stocks (HKEX); stamp duty on both sides",
         periods_per_year=247,
         currency="HKD",
@@ -124,6 +128,7 @@ for _spec in (
     ),
     MarketSpec(
         name="jp_equity",
+        close_time="15:30",
         description="Tokyo-listed stocks (TSE)",
         periods_per_year=245,
         currency="JPY",
@@ -133,6 +138,7 @@ for _spec in (
     ),
     MarketSpec(
         name="crypto_spot",
+        close_time="24:00",
         description="Crypto spot; trades 24/7 so 365 bars/year; long-only; taker fees",
         periods_per_year=365,
         freq="D",
@@ -144,6 +150,7 @@ for _spec in (
     ),
     MarketSpec(
         name="crypto_perp",
+        close_time="24:00",
         description="Crypto perpetual futures; 24/7, shorting allowed, funding charged on shorts",
         periods_per_year=365,
         freq="D",
@@ -159,6 +166,7 @@ for _spec in (
     ),
     MarketSpec(
         name="forex",
+        close_time="17:00",
         description="Major FX pairs; ~260 weekdays/year; spread-dominated; swap on shorts",
         periods_per_year=260,
         currency="USD",

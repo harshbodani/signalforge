@@ -22,6 +22,7 @@ dependencies = [
 dashboard = ["streamlit>=1.50", "plotly>=5.18"]
 yahoo = ["yfinance>=0.2"]
 tune = ["optuna>=3.5"]
+nlp = ["transformers>=4.40", "torch"]
 dev = ["pytest>=7", "ruff>=0.4", "optuna>=3.5"]
 all = ["signalforge[dashboard,yahoo,tune,dev]"]
 

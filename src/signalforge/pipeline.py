@@ -77,7 +77,14 @@ def run_pipeline(
     prices: pd.DataFrame,
     cfg: PipelineConfig | None = None,
     volume: pd.DataFrame | None = None,
+    extra_features: pd.DataFrame | None = None,
 ) -> PipelineResult:
+    """Run the full research pipeline.
+
+    ``extra_features`` is an optional (date, ticker)-indexed frame (for example from
+    ``sentiment.build_sentiment_features``) joined to the price features. Missing rows are
+    filled with 0, so supply features that are already aligned to the bar they are known at.
+    """
     cfg = cfg or PipelineConfig()
     spec = get_market(cfg.market)
     periods = cfg.periods_per_year or (spec.periods_per_year if spec else 252)
@@ -95,6 +102,11 @@ def run_pipeline(
     prices = clean_prices(prices, align_business_days=cfg.align_business_days)
 
     feats = build_features(prices)
+    if extra_features is not None:
+        extra = extra_features.reindex(feats.index).fillna(0.0)
+        feats = feats.join(
+            extra.add_prefix("x_") if extra.columns.intersection(feats.columns).any() else extra
+        )
     labels = triple_barrier_labels(prices, cfg.horizon, cfg.barrier_mult)
 
     data = feats.join(labels[["y", "t1"]], how="inner").dropna()
