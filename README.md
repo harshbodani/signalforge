@@ -1,30 +1,34 @@
 # signalforge
 
-**Leakage-safe ML signal research, from prices to exportable signals.**
-Triple-barrier labels, purged walk-forward validation, gradient boosting, a cost-aware
-backtest, the Deflated Sharpe Ratio, and a dashboard, in a small, tested Python package.
+**Leakage-safe ML signal research for any market, from prices to exportable signals and paper orders.**
+Triple-barrier labels, purged walk-forward validation, a logistic baseline next to gradient
+boosting, conformal position sizing, a cost-and-tax model, risk overlays, Optuna tuning that is
+charged to the Deflated Sharpe, news-sentiment features, an Alpaca paper-trading adapter and a
+Streamlit dashboard, in a small, tested Python package.
 
 [![CI](https://github.com/harshbodani/signalforge/actions/workflows/ci.yml/badge.svg)](https://github.com/harshbodani/signalforge/actions)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-> Research tooling, not investment advice. Backtests, especially on synthetic data, say
-> nothing about future returns.
+> Research tooling, not investment advice. Backtests, and especially backtests on the built-in
+> synthetic data, say nothing about future returns.
 
 ## Why this exists
 
 Most "ML for trading" demos fail for boring reasons: labels that overlap in time, cross-validation
 that peeks at the future, costs that are ignored, and dozens of tried variants reported as if
-only one existed. signalforge is a compact reference pipeline that builds those protections in:
+only one existed. signalforge builds those protections in.
 
 | Problem | What signalforge does |
 |---|---|
-| Overlapping labels leak across train/test | Triple-barrier labels record when each label resolves (`t1`); the cross-validator **purges** any training row whose label is unresolved at the test start, and adds an **embargo** |
-| K-fold shuffles the future into training | **Expanding-window walk-forward** only: training is always strictly before testing |
-| Look-ahead in the backtest | Weights set at the close of day *t* earn day *t+1*'s return (tested) |
-| Free trading | Turnover-based cost model (`--cost-bps`), gross vs net Sharpe reported side by side |
-| Selection bias from trying many things | **Deflated Sharpe Ratio** with an explicit `--trials` count |
-| Black-box model | Permutation importance, per-fold AUC, rolling information coefficient |
+| Overlapping labels leak across train/test | Triple-barrier labels record when each label resolves (`t1`); the validator **purges** training rows whose label is unresolved at the test start and adds an **embargo** |
+| K-fold shuffles the future into training | **Expanding-window walk-forward** only |
+| Look-ahead in the backtest | Weights set at the close of bar *t* earn bar *t+1*'s return (tested) |
+| Free trading | Half-spread, commission, square-root market impact, market-specific taxes, short borrow/funding; gross vs net Sharpe side by side |
+| "Does boosting even help?" | `signalforge compare`: logistic baseline vs gradient boosting, fold by fold |
+| Selection bias | **Deflated Sharpe Ratio**; Optuna trials and compared models are added to the trial count automatically |
+| Over-sizing weak signals | **Mondrian conformal prediction** scales positions by confidence |
+| Works only on US stocks | **Market presets**: calendars, shorting rules, taxes, costs (table below) |
 
 ## Quick start
 
@@ -32,118 +36,149 @@ only one existed. signalforge is a compact reference pipeline that builds those 
 git clone https://github.com/harshbodani/signalforge.git
 cd signalforge
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[dashboard,dev]"
+pip install -e ".[all]"            # or ".[dashboard,dev]" for a lighter install
 
-signalforge demo                       # offline, synthetic prices, writes ./outputs
-streamlit run app/dashboard.py         # interactive dashboard
-pytest                                 # 16 tests
+signalforge markets                # list market presets
+signalforge demo                   # offline synthetic prices, writes ./outputs
+streamlit run app/dashboard.py     # interactive dashboard
+pytest
 ```
 
-Use your own data:
+## Any market
+
+`--market` picks a preset. Everything downstream (annualisation, shorting, costs, taxes,
+Yahoo ticker suffix, the news cut-off time) follows from it.
+
+| Preset | Bars/yr | Shorting | Notes |
+|---|---|---|---|
+| `us_equity` | 252 | yes | NYSE/Nasdaq |
+| `india_equity` | 250 | no (delivery) | NSE/BSE, `.NS`; sell-side STT and buy-side stamp duty |
+| `uk_equity` | 252 | yes | LSE, `.L`; 0.5% stamp duty on purchases |
+| `hk_equity` | 247 | yes | HKEX, `.HK`; stamp duty both sides |
+| `jp_equity` | 245 | yes | TSE, `.T` |
+| `crypto_spot` | 365 | no | 24/7 calendar, `-USD` |
+| `crypto_perp` | 365 | yes | funding charged on shorts |
+| `forex` | 260 | yes | `=X`, spread-dominated |
+| `generic` | 252 | yes | neutral defaults |
+
+Add your own with `signalforge.markets.register_market(MarketSpec(...))`, or override any
+cost number with a `CostModel`.
+
+**Check the numbers.** Tax and fee defaults are approximate and rates change. Verify them with
+your broker before trusting a net result. A taxed market makes this matter: in the UK preset a
+daily-rebalanced strategy can look fine gross and lose money net, and `--rebalance-every 10`
+is the usual fix.
 
 ```bash
-# wide CSV (date + one column per ticker) or long CSV (date, ticker, close)
-signalforge run --source csv --csv prices.csv --horizon 10 --cost-bps 5 --trials 8
-
-# Yahoo Finance (pip install -e ".[yahoo]")
-signalforge run --source yahoo --tickers AAPL MSFT GOOGL AMZN META NVDA JPM XOM --start 2015-01-01
+signalforge run --source yahoo --market india_equity --tickers RELIANCE TCS INFY HDFCBANK ITC ...
+signalforge run --source yahoo --market uk_equity --tickers SHEL BP HSBA ULVR AZN ... --rebalance-every 10
+signalforge run --source yahoo --market crypto_spot --tickers BTC ETH SOL ADA ...
+signalforge run --source csv --csv prices.csv --market jp_equity   # wide or long CSV
 ```
 
-Or from Python:
+Mixed calendars (for example stocks plus crypto) are aligned with `align_business_days`. A
+long-format CSV with a `volume` column enables volume-based impact and capacity analysis.
 
-```python
-from signalforge import PipelineConfig, run_pipeline
-from signalforge.data import load_csv
+## Features
 
-res = run_pipeline(load_csv("prices.csv"), PipelineConfig(horizon=10, cost_bps=5, n_trials=8))
-print(res.summary["sharpe_net"], res.summary["deflated_sharpe"])
+```bash
+signalforge run     --source csv --csv prices.csv --market us_equity \
+                    --model gbm --conformal --tune --tune-trials 12 \
+                    --vol-target 0.10 --kill-dd 0.08 --beta-neutral \
+                    --rebalance-every 5 --news headlines.csv --trials 3
+signalforge compare --synthetic --market us_equity     # logistic vs boosting
+signalforge capacity --synthetic --capitals 1e6 1e8 1e9
+signalforge orders  --signals outputs/signals_latest.csv --capital 100000    # dry run
 ```
+
+- **Models**: HistGradientBoosting and a standardised logistic baseline, scored out of fold.
+- **Conformal sizing**: class-conditional split-conformal p-values become a confidence in [floor, 1].
+- **Costs**: `CostModel` with spread, commission, sqrt-law impact, buy/sell taxes, borrow.
+  `capacity` shows how net Sharpe decays with capital and how often a trade would exceed a
+  participation cap, which is a sign it could not be executed.
+- **Risk overlays**: volatility target, drawdown kill switch, beta neutral, sector neutral.
+  Long-only markets reject the neutrality overlays instead of silently ignoring them.
+- **Tuning**: nested walk-forward Optuna (inner purged CV per outer fold). Trials are multiplied
+  into the Deflated Sharpe.
+- **News sentiment**: a transparent lexicon scorer (or FinBERT via `.[nlp]`). Headlines after
+  the market close roll to the next bar so sentiment never leaks backwards.
+- **Orders**: broker-agnostic order table with lot sizes, fractional shares and hard safety caps.
+
+### Paper trading (Alpaca)
+
+```bash
+pip install -e ".[broker]"
+export ALPACA_API_KEY_ID=...        # PAPER keys only
+export ALPACA_API_SECRET_KEY=...
+signalforge orders --signals outputs/signals_latest.csv --capital 100000 --submit
+```
+
+The adapter refuses any host other than `paper-api.alpaca.markets`, reads keys from the
+environment, is a dry run unless `--submit` is given, never retries a failed order, and tags
+orders so a re-run on the same day cannot double-submit. **It is tested against a fake HTTP
+session, not against Alpaca's servers**, so try it on a paper account and read the output.
+Alpaca is a US broker; for other markets use the order table directly.
+
+## Dashboard
+
+`streamlit run app/dashboard.py` exposes every option above, plus model comparison, costs and
+capacity, and an order table (dry run only).
+
+**Deploy free on Streamlit Community Cloud:** sign in at share.streamlit.io with GitHub,
+choose *New app*, repository `harshbodani/signalforge`, branch `main`, main file
+`app/dashboard.py`, and deploy. `requirements.txt` is already in the repo.
 
 ## Pipeline
 
 ```mermaid
 flowchart LR
-    A[Prices<br/>CSV / Yahoo / synthetic] --> B[Features<br/>momentum, vol, RSI, ranks]
-    A --> C[Triple-barrier labels<br/>+ resolution date t1]
-    B --> D[Purged walk-forward CV]
+    A[Prices + volume<br/>CSV / Yahoo / synthetic] --> B[Features]
+    N[News] --> S[Sentiment features] --> B
+    A --> C[Triple-barrier labels + t1]
+    B --> D[Purged walk-forward CV<br/>optional nested Optuna]
     C --> D
-    D --> E[Gradient boosting<br/>out-of-fold scores]
-    E --> F[Long/short weights]
-    F --> G[Cost-aware backtest]
+    D --> E[logit / GBM scores]
+    E --> K[Conformal confidence]
+    E --> F[Weights]
+    K --> F
+    F --> R[Risk overlays]
+    R --> G[Backtest with costs and taxes]
     G --> H[Sharpe, PSR, Deflated Sharpe]
-    E --> I[Export: CSV / JSON / report.md]
-    F --> I
-    G --> J[Streamlit dashboard]
+    E --> I[Export / orders]
+    G --> J[Dashboard]
 ```
 
 | Module | Role |
 |---|---|
-| `data.py` | synthetic generator, CSV and Yahoo loaders, cleaning |
-| `features.py` | price features, each using only data up to day *t* |
-| `labels.py` | volatility-scaled triple-barrier labels with `t1` |
-| `cv.py` | `PurgedWalkForward` splitter |
-| `model.py` | regularised `HistGradientBoostingClassifier`, OOF scoring, permutation importance |
-| `backtest.py` | score to weight conversion and the vectorised backtest |
-| `metrics.py` | Sharpe, drawdown, PSR, DSR, information coefficient |
-| `export.py` | signals, watchlist, weights, backtest, `report.md` |
-| `app/dashboard.py` | Streamlit UI |
+| `data` | CSV/Yahoo loaders, calendar alignment, synthetic data |
+| `markets` | Market presets and ticker normalisation |
+| `features`, `labels`, `cv` | Features, triple-barrier labels, purged walk-forward |
+| `model`, `tuning`, `conformal` | Models, nested Optuna, conformal sizing |
+| `costs`, `backtest`, `risk` | Cost/tax model, backtest, overlays |
+| `metrics`, `compare` | Sharpe/PSR/DSR, model comparison |
+| `sentiment` | Lexicon/FinBERT scoring, leak-safe alignment |
+| `export`, `execution`, `cli` | Signals/watchlist, order planner and Alpaca paper adapter, CLI |
 
-## Outputs
+## What the synthetic experiments showed (and what they did not)
 
-`signalforge demo` (or any `run`) writes to `outputs/`:
+On the built-in synthetic prices (random with weak planted structure), the logistic baseline beat
+boosting (mean AUC 0.544 vs 0.526), conformal sizing helped one model and hurt the other, and
+Optuna tuning made boosting *worse* out of fold while the Deflated Sharpe fell sharply once the
+trials were charged. That is the point of the project: the tooling shows when extra machinery does
+not earn its keep. These runs say nothing about real markets. Run it on real data before
+believing any of it.
 
-* `signals_latest.csv`: most recent score, side and target weight per ticker
-* `watchlist.csv`: `Symbol, Side, Score, Weight` for the long and short names
-* `weights_history.csv`, `backtest_daily.csv`, `cv_folds.csv`
-* `summary.json` (config and metrics) and `report.md` (a short tear sheet)
+## Limitations
 
-## Using the signals in other tools (e.g. Fincept Terminal)
+- No survivorship-bias or corporate-action handling beyond Yahoo's adjusted closes.
+- Cost and tax defaults are approximate and not tax advice.
+- Impact uses a simple sqrt law and daily volume; it is not an execution simulator.
+- Sentiment on real news depends on your headline source and timestamps.
+- The Alpaca adapter is untested against the live paper API.
 
-The exports are plain CSV/JSON on purpose. A desktop terminal such as
-[Fincept Terminal](https://github.com/Fincept-Corporation/FinceptTerminal) can be used to
-explore the names the model flags, but **this project does not assume any particular import
-schema**. Check the target tool's own documentation for what its watchlist or portfolio import
-expects, then rename the columns in one place: `WATCHLIST_COLUMNS` in
-[`src/signalforge/export.py`](src/signalforge/export.py).
+## Credits and licence
 
-signalforge is independent of Fincept and contains none of its code (see
-[ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md) for why: the open edition is AGPL-3.0 and its name is
-trademarked).
-
-## Concept map to *Machine Learning for Trading*
-
-The methodology follows ideas covered in Stefan Jansen's
-[*Machine Learning for Trading*](https://github.com/stefan-jansen/machine-learning-for-trading)
-(3rd edition), re-implemented here from scratch:
-
-| signalforge | Topic in the book (chapter) |
-|---|---|
-| `labels.py` | Defining the learning task: triple-barrier labels (7) |
-| `features.py` | Financial feature engineering (8) |
-| `model.py` | Gradient boosting for tabular signals (12) |
-| `cv.py`, `metrics.py` | Walk-forward validation, Deflated Sharpe, multiple-testing control (6, 7, 16) |
-| `backtest.py` | Strategy simulation and portfolio construction (16, 17) |
-| cost model | Transaction costs (18) |
-
-The book and its repo go much deeper (nine case studies, deep learning, causal methods, RL,
-live trading). Use this project as a compact scaffold, and that one to learn the material.
-
-## Honest limitations
-
-* The demo prices are synthetic with a **weak planted structure**; reported numbers prove only
-  that the code works.
-* Daily, close-only features, a single linear cost model, no market impact, no borrow costs,
-  no survivorship-bias handling for ticker lists you supply.
-* The Deflated Sharpe is only as honest as your `--trials` count. Count everything you looked at.
-* Yahoo data is convenient, not institutional quality.
-
-## Roadmap ideas
-
-* Point-in-time fundamentals and alternative data features
-* Conformal prediction for position sizing
-* Event-driven backtest with order-level costs
-* Paper-trading adapter via a broker API
-
-## License
-
-MIT. See [LICENSE](LICENSE) and [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md).
+MIT licensed (see `LICENSE`). Methodology is inspired by the public ideas in
+[Fincept Terminal](https://github.com/Fincept-Corporation/FinceptTerminal) and
+[Machine Learning for Trading](https://github.com/stefan-jansen/machine-learning-for-trading);
+no code was copied from either. See `ACKNOWLEDGEMENTS.md`.
