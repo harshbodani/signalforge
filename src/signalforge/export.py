@@ -25,6 +25,7 @@ def latest_signals(result: PipelineResult) -> pd.DataFrame:
     scores = result.scores.xs(last, level="date")
     weights = result.weights.loc[last].reindex(scores.index).fillna(0.0)
     df = pd.DataFrame({"score": scores, "weight": weights})
+    df["price"] = result.prices.loc[last].reindex(scores.index)
     df["side"] = df["weight"].apply(lambda w: "LONG" if w > 0 else ("SHORT" if w < 0 else "FLAT"))
     df.index.name = "ticker"
     df = df.reset_index().sort_values("score", ascending=False)
