@@ -64,7 +64,7 @@ def compare_models(
                     "test_start": f["test_start"],
                     "test_end": f["test_end"],
                     "auc": f["auc"],
-                    "sharpe_net": sharpe(window),
+                    "sharpe_net": sharpe(window, res.summary["periods_per_year"]),
                 }
             )
 

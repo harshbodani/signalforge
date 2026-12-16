@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from signalforge.conformal import confidence_to_scale
+from signalforge.costs import CostModel, cost_breakdown
 
 
 def scores_to_weights(
@@ -51,8 +52,15 @@ def run_backtest(
     prices: pd.DataFrame,
     weights: pd.DataFrame,
     cost_bps: float = 5.0,
+    cost_model: CostModel | None = None,
+    volume: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Daily gross/net returns, turnover and equity curve for the given weights."""
+    """Daily gross/net returns, turnover and equity curve for the given weights.
+
+    Costs are a flat ``cost_bps`` per unit of turnover unless a ``CostModel`` is supplied, in
+    which case spread, commission, square-root market impact and short borrow are charged and
+    broken out in ``cost_*`` columns.
+    """
     rets = prices.pct_change()
     start, end = weights.index.min(), weights.index.max()
     idx = prices.index[(prices.index >= start)]
@@ -61,10 +69,17 @@ def run_backtest(
 
     gross = (held * rets.reindex(idx)).sum(axis=1)
     turnover = held.diff().abs().sum(axis=1).fillna(held.abs().sum(axis=1))
-    cost = turnover * cost_bps / 1e4
+    parts = pd.DataFrame(index=idx)
+    if cost_model is None:
+        cost = turnover * cost_bps / 1e4
+    else:
+        parts = cost_breakdown(prices, held, cost_model, volume)
+        cost = parts.sum(axis=1)
     net = gross - cost
 
     out = pd.DataFrame({"gross": gross, "cost": cost, "net": net, "turnover": turnover})
+    for col in parts.columns:
+        out[col] = parts[col]
     out = out[out.index <= end + pd.Timedelta(days=7)]
     out["equity"] = (1 + out["net"]).cumprod()
     out["drawdown"] = out["equity"] / out["equity"].cummax() - 1
